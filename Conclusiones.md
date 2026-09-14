@@ -1,5 +1,19 @@
 # Conclusiones técnicas
 
+## Reflexión final
+
+**¿Qué capas fueron más difíciles de probar y por qué?**
+La capa de `infrastructure` (persistencia) fue la más costosa de probar bien, no porque su lógica sea complicada, sino porque es la única capa donde "verde" puede mentir: una prueba contra H2 pasa aunque el SQL no sea portable a PostgreSQL (ver la divergencia de plegado de identificadores en [Bases de datos reales con Testcontainers](Bases-de-Datos-Reales-Testcontainers)). La capa `delivery` también costó más de lo esperado una vez se introdujo el cambio de `DUPLICATED` a `409`, porque expuso una dependencia oculta: el cliente HTTP de otro servicio (`RegistraduriaClient`) asumía que toda respuesta sería 2xx.
+
+**¿Qué beneficios observas en usar mocks frente a H2 o base real?**
+Los mocks son la única forma práctica de probar *ausencia* de interacción (`verifyNoInteractions`, `verify(repo, never())...`) y de simular fallos de infraestructura (una `SQLException`) que serían casi imposibles de provocar de forma determinista contra una base real. Cuestan cero tiempo de ejecución. Su límite es que un mock siempre responde lo que se le programó, nunca lo que la base de datos real haría distinto — por eso no reemplazan a H2 ni a Testcontainers, sino que responden una pregunta distinta (ver [Pruebas con Mockito](Pruebas-con-Mockito)).
+
+**¿Cómo mejorarías el diseño de `RegistryController` o `RegistryRepository` para facilitar las pruebas automáticas?**
+En `RegistryController`, extraería el mapeo de `RegisterResult` a `HttpStatus` a un componente propio (por ejemplo, un `RegisterResultHttpMapper`), en vez de tenerlo como un condicional inline en el método `register`. Eso permitiría probar esa traducción de forma unitaria y pura, sin necesidad de levantar el contexto de Spring completo. En `RegistryRepository`, separaría la construcción de la cadena de conexión JDBC de la lógica de acceso a datos, para poder inyectar configuraciones de prueba (como el nombre de base de datos H2 por clase) sin tocar el constructor principal — algo que hoy se resuelve con convenciones de nombre (`regdb_ctrl_it`) en lugar de con inyección explícita.
+
+**¿Qué aprendiste sobre integración continua (CI) al ejecutar tus pruebas con Maven y JaCoCo?**
+Que "pruebas en verde" y "cobertura reportada" son dos cosas separadas que hay que verificar por separado: JaCoCo genera reportes distintos para Surefire (`jacoco/`) y Failsafe (`jacoco-it/`) por defecto, y sin fusionarlos explícitamente (`jacoco:merge` + un tercer `report`) el "80% global" que exige un pipeline de CI es simplemente inalcanzable de ver en un solo número — hay que construirlo. También aprendí que un `mvn test` que pasa en verde no dice nada sobre las pruebas de integración (`*IT.java` no corren ahí), así que un pipeline de CI que solo ejecute `mvn test` daría una falsa sensación de seguridad; el paso correcto para un gate de CI es `mvn clean verify`.
+
 ## Sobre los niveles de prueba
 
 Trabajar los tres niveles (unitario, integración, sistema) sobre el mismo caso de uso dejó claro que no son redundantes entre sí, aunque a veces prueben "lo mismo" en apariencia: una prueba unitaria con mock confirma que el caso de uso *llama correctamente* al puerto de persistencia; una prueba de integración con H2 confirma que esa llamada *efectivamente persiste* los datos correctamente; y una prueba de sistema por HTTP confirma que *el cliente externo* recibe la respuesta correcta. Cada capa de la arquitectura limpia expone un punto natural donde insertar exactamente el tipo de doble de prueba (o componente real) que hace falta para responder esa pregunta, sin tener que modificar el código de producción para hacerlo testeable.
